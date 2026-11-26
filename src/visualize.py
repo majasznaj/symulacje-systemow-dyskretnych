@@ -9,6 +9,7 @@ Uruchomienie (z katalogu głównego projektu, tak jak run.py):
     python src/visualize.py --month 2024-03
     python src/visualize.py --month 2024-03 --m2 --start-day 5 --days 2
     python src/visualize.py --month 2024-03 --block-main "5 08:00" --start-day 5 --days 1 --step 5
+    python src/visualize.py --month 2024-10 --looting --start-day 8 --start-hour 7 --days 0.5 --step 5
 
 W Colabie:
     !python src/visualize.py --month 2024-03 --days 2
@@ -92,7 +93,7 @@ class Player:
     def __init__(self, rec, log, a, month_start):
         self.rec, self.a, self.month_start = rec, a, month_start
         self.G = rec.G
-        self.t0 = (a.start_day - 1) * 1440
+        self.t0 = (a.start_day - 1) * 1440 + a.start_hour * 60
         self.t1 = self.t0 + a.days * 1440
         self.replans = log.set_index("truck_id")["replans"].to_dict()
 
@@ -425,7 +426,9 @@ def main():
     p = run.make_parser()
     g = p.add_argument_group("animacja")
     g.add_argument("--start-day", type=int, default=1, help="dzień miesiąca, od którego zaczyna się animacja")
-    g.add_argument("--days", type=float, default=2, help="ile dób pokazać")
+    g.add_argument("--start-hour", type=float, default=0,
+                   help="godzina startu animacji (ciężarówki wjeżdżają w config.OPEN_HOURS, przy małym ruchu noc jest pusta)")
+    g.add_argument("--days", type=float, default=2, help="ile dób pokazać (0.5 = 12 h)")
     g.add_argument("--step", type=float, default=15, help="minuty symulacji na klatkę")
     g.add_argument("--fps", type=int, default=12)
     g.add_argument("--tracer", type=int, default=None,

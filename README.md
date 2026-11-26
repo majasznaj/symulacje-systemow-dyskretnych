@@ -91,6 +91,7 @@ Działają wszystkie flagi symulacji z `run.py` (`--month`, `--seed`, `--m2`, `-
 | Flaga | Co robi |
 |---|---|
 | `--start-day 1` | dzień miesiąca, od którego zaczyna się animacja |
+| `--start-hour 0` | godzina startu. Ciężarówki wjeżdżają w 8–18, więc przy małym ruchu (np. październik 2024) noc jest pusta i animacja przez pierwsze sekundy stoi. Wtedy `--start-hour 7 --days 0.5` pokazuje 7:00–19:00 |
 | `--days 2` | ile dób pokazać |
 | `--step 15` | minuty symulacji na klatkę (mniej = płynniej, ale więcej klatek) |
 | `--fps 12` | klatki na sekundę w pliku |
