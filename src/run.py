@@ -110,7 +110,7 @@ def build_world(a, double_trucks=False, quiet=False):
                 month_days=(next_month - month_start).days)
 
 
-def run_once(a, seed, double_trucks=False, quiet=False):
+def run_once(a, seed, double_trucks=False, quiet=False, recorder=None):
     """Jeden pełny przebieg. Zwraca (log, edge_usage, demand_model, routes, G, events, trace)."""
     w = build_world(a, double_trucks, quiet)
     trucks, shares, G, router, routes, dm = w["trucks"], w["shares"], w["G"], w["router"], w["routes"], w["dm"]
@@ -154,11 +154,12 @@ def run_once(a, seed, double_trucks=False, quiet=False):
         trace_days=sim.parse_days(a.log_days), trace_lines=trace,
         unload_docks=config.HUB_UNLOAD_DOCKS if a.unloading else None,
         demand_model=demand_model, closed_crossings=closed if a.stochastic else None,
-        breakdowns=a.stochastic, edge_usage=edge_usage)
+        breakdowns=a.stochastic, edge_usage=edge_usage, recorder=recorder)
     return log, edge_usage, demand_model, routes, G, events, trace
 
 
-def main():
+def make_parser():
+    """Flagi symulacji. visualize.py dokłada do nich swoje, żeby animacja szła z tymi samymi ustawieniami."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--month", default=config.MONTH)
     ap.add_argument("--prepare-data", action="store_true", help="Excel -> data/processed")
@@ -182,9 +183,13 @@ def main():
     ap.add_argument("--analytics", action="store_true", help="tabele KPI i wykresy kpi_*.png")
     ap.add_argument("--no-capacity", action="store_true", help="bez pojemności K (zwykłe M/G/c, jak w M1)")
     ap.add_argument("--m2", action="store_true", help="skrót: --unloading --demand --stochastic --analytics")
-    ap.add_argument("--scenario", default=None, choices=sorted(SCENARIOS), help="; ".join(f"{k}: {v}" for k, v in SCENARIOS.items()))
+    ap.add_argument("--scenario", default=None, choices=sorted(SCENARIOS), help="; ".join(f"{k}: {v}" for k, v in SCENARIOS.items()).replace("%", "%%"))
     ap.add_argument("--multi-seed", type=int, default=0, help="N przebiegów z ziarnami seed, seed+1, ... i tabela wyników")
-    a = ap.parse_args()
+    return ap
+
+
+def apply_flags(a):
+    """Flagi, które zmieniają config (wspólne dla run.py i visualize.py)."""
     if a.m2:
         a.unloading = a.demand = a.stochastic = a.analytics = True
     if a.no_capacity:
@@ -194,6 +199,11 @@ def main():
     elif a.debris_days:
         lo, hi = (float(x) for x in a.debris_days.split(","))
         config.DEBRIS_CLEAR_DAYS = (lo, hi)
+
+
+def main():
+    a = make_parser().parse_args()
+    apply_flags(a)
 
     if a.prepare_data:
         data.prepare(a.month, force=True)

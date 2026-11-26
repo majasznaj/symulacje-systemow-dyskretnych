@@ -12,6 +12,8 @@ Opcje Milestone 2 (domyślnie wyłączone, wtedy wynik jest taki sam jak w M1):
   closed_crossings  zbiór nazw zamkniętych przejść (stochastic.generate_crossing_closures): ciężarówka czeka z wjazdem,
   breakdowns     losowa awaria pojazdu przed jazdą (stochastic.sample_breakdown),
   edge_usage     słownik {(u, v): liczba przejazdów}, uzupełniany w trakcie (do mapy zatorów).
+  recorder       obiekt nagrywający przebieg do animacji (visualize.Recorder): stany FSM, odcinki jazdy, plany tras,
+                 zmiany dróg, zamknięcia przejść i zapasy hubów. Nic nie losuje, więc nie zmienia wyniku.
 Losowania M2 idą z osobnego generatora (seed, 11), więc nie zmieniają losowań M1 (przyjazdy, odprawa, hub).
 """
 import numpy as np
@@ -49,7 +51,7 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
                    damage_model=None, month=None, seed=None,
                    trace_every=0, trace_days=None, trace_lines=None,
                    unload_docks=None, demand_model=None, closed_crossings=None, breakdowns=False,
-                   edge_usage=None):
+                   edge_usage=None, recorder=None):
     """Zwraca tabelę z logiem każdej ciężarówki.
 
     events: lista events.Event (zmiany dróg w czasie). Linie zdarzeń trafiają do trace_lines zawsze,
@@ -117,6 +119,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
         for ev in sorted(events, key=lambda e: e.minute):
             yield env.timeout(max(0.0, ev.minute - env.now))
             changed = ev.apply(G, damage_model)
+            if recorder is not None:
+                recorder.event(env.now, ev.label, changed if ev.roads else None, G, closed_crossings)
             if not ev.roads:   # np. zamknięcie przejścia: drogi bez zmian, router nie liczy od nowa
                 say_event(ev.label)
                 continue
@@ -134,6 +138,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
             day += 1
             demand_model.daily_tick(day)
             snap = demand_model.snapshot()
+            if recorder is not None:
+                recorder.demand(env.now, snap)
             say_event(f"DOBA {day} | " + "; ".join(
                 f"{h.replace('Hub_', '')}: faza {v['phase']} ({v['kcal_per_cap']:.0f} kcal/os., zapas {v['stock_food_mt']:.0f} t)"
                 for h, v in snap.items()))
@@ -141,6 +147,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
     def truck(row):
         yield env.timeout(row.arrival_min)
         fsm = TruckFSM(row.truck_id, env.now)
+        if recorder is not None:
+            recorder.truck(row, fsm)
         lane = lanes[row.crossing]
         k_max = capacity.get(row.crossing)
         rejections, reject_delay = 0, 0.0
@@ -187,6 +195,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
         plan = router.plan(row.hub, node)
         seen = router.version
         state["in_transit"] += 1
+        if recorder is not None:
+            recorder.plan(row.truck_id, env.now, node, plan)
         if row.truck_id in traced:
             if plan is None:
                 say(row.truck_id, f"{row.crossing}: odprawa zakończona po {row.service_min:.0f} min, "
@@ -251,6 +261,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
                         say(row.truck_id, f"OBJAZD w węźle {node}: nowa trasa, zostało {len(new)} odcinków "
                                           f"(było {len(plan)}) | powód: {why}")
                     half = None
+                    if recorder is not None:
+                        recorder.plan(row.truck_id, env.now, node, new)
                 plan = new
             if plan is None:
                 if fsm.state != S.STUCK:
@@ -271,6 +283,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
                 fsm.go(S.DRIVE, env.now)
             nxt = plan.pop(0)
             dt, dkm = router.edge(node, nxt)
+            if recorder is not None:
+                recorder.move(row.truck_id, env.now, dt, node, nxt)
             yield env.timeout(dt)
             if edge_usage is not None:
                 edge_usage[(node, nxt)] = edge_usage.get((node, nxt), 0) + 1
@@ -317,6 +331,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
         })
         state["remaining"] -= 1
 
+    if recorder is not None:
+        recorder.begin(G, crossing_nodes, hub_nodes, baseline_plan, lanes)
     env.process(event_process())
     if demand_model is not None:
         env.process(demand_process())
