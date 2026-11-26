@@ -234,3 +234,26 @@ CROSSING_CLOSURE_HOURS_STD = 2.0
 BREAKDOWN_PROB_PER_100KM = 0.03
 BREAKDOWN_REPAIR_MIN_MEAN = 90.0
 BREAKDOWN_REPAIR_MIN_STD = 60.0
+
+# --- grabieże ładunku (--looting, looting.py) ---
+# Strefy ryzyka: koło wokół przejścia. Reuters (24.12.2024): w październiku 2024 rozgrabiono 40% pomocy odebranej z Kerem Shalom,
+# gangi działają na terenach pod kontrolą izraelską przy przejściu, a konwój z 16.11.2024 (98 ze 109 ciężarówek) zaatakowano
+# ok. 4 mil (6,4 km) od przejścia, stąd promień 7 km. Gangi atakowały też trasę z Kissufim (ten sam artykuł, bez liczb):
+# promień 5 km i ten sam udział to ZAŁOŻENIE.
+LOOT_ZONES = {
+    "Kerem Shalom": {"crossing": "Kerem Shalom", "radius_km": 7.0},
+    "Kissufim": {"crossing": "Kissufim", "radius_km": 5.0},
+}
+# p = udział ciężarówek obrabowanych na planowej trasie z Kerem Shalom (z niego liczy się jedno ryzyko na km dla wszystkich stref).
+# Jedyny miesiąc ze źródłem to październik 2024. Dla innych miesięcy bierzemy tę samą wartość (ZAŁOŻENIE); zmiana: --loot-share.
+LOOT_SHARE_BY_MONTH = {"2024-10": 0.40}
+LOOT_SHARE_DEFAULT = 0.40
+LOOT_CALIBRATION_CROSSING = "Kerem Shalom"   # na nim kalibrujemy ryzyko na km (jedyne przejście z liczbą w źródle)
+LOOT_FRACTION = (0.5, 1.0)      # ułamek ładunku utracony przy grabieży, U(a, b) (ZAŁOŻENIE; w XI 2024 kierowców zmuszano do rozładunku)
+LOOT_DELAY_MIN = (30, 180)      # postój ciężarówki w czasie grabieży [min], U(a, b) (ZAŁOŻENIE)
+
+# Konwoje z eskortą (--escort, scenariusz F), wszystko ZAŁOŻENIE. Uwaga: konwój ze 109 ciężarówek w XI 2024 też obrabowano,
+# więc skuteczność eskorty to parametr do analizy wrażliwości, nie wynik z danych.
+CONVOY_SIZE = 10                # konwój rusza, gdy zbierze się tyle ciężarówek ...
+CONVOY_MAX_WAIT_MIN = 120       # ... albo gdy pierwsza czeka już tyle minut
+ESCORT_RISK_FACTOR = 0.3        # mnożnik ryzyka grabieży dla ciężarówki w konwoju z eskortą

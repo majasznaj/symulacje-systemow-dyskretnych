@@ -5,6 +5,8 @@
                                    jazda -> rozładunek -> dowiozła   (rozładunek tylko z --unloading)
                                    jazda -> dowiozła                 (bez rozładunku)
                                    bez_drogi -> zrezygnowała
+                                   jazda -> grabież -> jazda          (tylko z --looting)
+               odprawa -> konwój -> jazda                             (tylko z --escort: czekanie na zebranie konwoju)
 
 Stan 'odprawa' oddaje kontrolę do DES (stanowiska na przejściu, zasób SimPy), 'jazda' do routera D* Lite,
 'rozładunek' do doków w hubie (zasób SimPy). Później dojdzie stan 'kryzys' (Utility AI).
@@ -24,14 +26,18 @@ class S(str, Enum):
     GAVE_UP = "zrezygnowała"
     RETURNED = "zawrócona"      # pojemność K przejścia wyczerpana, ciężarówka wróci po dobie
     REJECTED = "odrzucona"      # po MAX_ATTEMPTS odmowach
+    LOOTED = "grabież"          # ciężarówka zatrzymana i obrabowana w drodze (--looting), potem jedzie dalej z resztą ładunku
+    CONVOY = "konwój"           # czeka po odprawie na zebranie konwoju z eskortą (--escort)
 
 
 ALLOWED = {
     S.ARRIVAL: {S.QUEUE, S.RETURNED},
     S.RETURNED: {S.ARRIVAL, S.REJECTED},
     S.QUEUE: {S.SERVICE},
-    S.SERVICE: {S.DRIVE},
-    S.DRIVE: {S.STUCK, S.UNLOAD, S.DONE},   # DONE bezpośrednio, gdy rozładunek jest wyłączony
+    S.SERVICE: {S.DRIVE, S.CONVOY},
+    S.CONVOY: {S.DRIVE},
+    S.DRIVE: {S.STUCK, S.UNLOAD, S.DONE, S.LOOTED},   # DONE bezpośrednio, gdy rozładunek jest wyłączony
+    S.LOOTED: {S.DRIVE},
     S.UNLOAD: {S.DONE},
     S.STUCK: {S.DRIVE, S.GAVE_UP},
     S.DONE: set(),

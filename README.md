@@ -49,7 +49,10 @@ Pliki *demo.ipynb* (przegląd krok po kroku z wykresami), *colab_run_m2.ipynb* (
 | `--diagnose` | tylko diagnostyka grafu, tras i zniszczeń (bez symulacji) |
 | `--unloading` / `--demand` / `--stochastic` / `--analytics` | pojedyncze warstwy dodatkowe |
 | `--m2` | wszystkie cztery warstwy naraz |
-| `--scenario B` | scenariusz: A bazowy, B odprawa 2x szybsza, C blokada najruchliwszej drogi, D 2x więcej doków, E 2x więcej ciężarówek |
+| `--looting` | grabieże ładunku w strefach ryzyka przy Kerem Shalom i Kissufim (sekcja „Grabieże”) |
+| `--loot-share 0.25` | inny udział obrabowanych ciężarówek z Kerem Shalom (domyślnie 0,40, Reuters, X 2024) |
+| `--escort` | konwoje z eskortą: czekanie na zebranie konwoju, mniejsze ryzyko grabieży (włącza `--looting`) |
+| `--scenario B` | scenariusz: A bazowy, B odprawa 2x szybsza, C blokada najruchliwszej drogi, D 2x więcej doków, E 2x więcej ciężarówek, F konwoje z eskortą przy grabieżach |
 | `--multi-seed 5` | pięć przebiegów (seed, seed+1, ...) i tabela ze średnią i odchyleniem |
 | `--build-graph` | ponowne pobranie grafu z Overpass (graf jest w repo) |
 | `python src/visualize.py` | animacja przebiegu symulacji, te same flagi co `run.py` plus flagi animacji (sekcja „Animacja”) |
@@ -58,14 +61,14 @@ Wyniki trafiają do `output/<miesiąc>/`:
 
 | Plik | Zawartość |
 |---|---|
-| `truck_log.csv` | jedna linia na ciężarówkę: przejście, hub, czasy kolejki, odprawy i dojazdu, długość trasy, zmiany trasy, czy dowiozła. Z warstwami dodatkowymi także kategoria i masa ładunku, czas rozładunku, awaria, `rejections` (ile razy zawrócona przez K) |
+| `truck_log.csv` | jedna linia na ciężarówkę: przejście, hub, czasy kolejki, odprawy i dojazdu, długość trasy, zmiany trasy, czy dowiozła. Z warstwami dodatkowymi także kategoria i masa ładunku, czas rozładunku, awaria, `rejections` (ile razy zawrócona przez K). Zawsze też `looted`, `looted_mt`, `loot_delay_min` i `convoy_wait_min` (bez `--looting` / `--escort` puste: False i zera) |
 | `summary_crossings.csv`, `summary_hubs.csv` | kolejki na przejściach i czasy dojazdu do hubów |
 | `sim_log.txt` | log tekstowy (z `--log-days` / `--log-every`) |
 | `diagnoza.png`, `mapa_zniszczen.png`, `diagnoza_*.csv` | z `--diagnose`: wszystkie przejścia i huby oraz trasy przejście → hub na jednej mapie (kolor = przejście, rysowane tylko dla przejść z ruchem w miesiącu, na wspólnych odcinkach linie biegną obok siebie), oraz mapa zniszczeń (szare drogi bez zniszczeń, od żółtego do ciemnoczerwonego rosnące zniszczenia) |
 | `demand_summary.csv`, `demand_history.csv` | z `--demand`: pokrycie zapotrzebowania na żywność i historia dobowa |
 | `kpi_summary.csv`, `bottleneck_*.csv`, `kpi_*.png` | z `--analytics`: wskaźniki, wąskie gardła, wykresy |
 | `multiseed_kpi.csv`, `multiseed_summary.csv` | z `--multi-seed` |
-| `scenario_<A-E>/` | z `--scenario`: te same pliki dla danego scenariusza |
+| `scenario_<A-F>/` | z `--scenario`: te same pliki dla danego scenariusza |
 | `animacja.mp4` (albo `.gif`) | z `python src/visualize.py`: animacja ciężarówek na grafie dróg |
 
 Ciężarówka odrzucona przez K ma `final_state = odrzucona`, `delivered = False` i puste czasy kolejki i dojazdu.
@@ -97,7 +100,7 @@ Działają wszystkie flagi symulacji z `run.py` (`--month`, `--seed`, `--m2`, `-
 **Co widać na animacji:**
 - drogi pokolorowane według zniszczeń: szary to brak, od żółtego do ciemnoczerwonego rosnące zniszczenia (kolor nasyca się przy 12 ważonych punktach w oczku), czarny to droga zablokowana,
 - przejścia (kwadraty): wielkość rośnie z kolejką, podpis „kolejka N | odprawa zajęte/stanowiska” i liczba zawróconych (pojemność K); czerwony krzyżyk to przejście zamknięte (`--stochastic`),
-- ciężarówki w drodze: zielona jedzie z pełną prędkością, czerwona jest mocno zwolniona przez zniszczenia, fioletowa stoi bez drogi,
+- ciężarówki w drodze: zielona jedzie z pełną prędkością, czerwona jest mocno zwolniona przez zniszczenia, fioletowa stoi bez drogi, czarna jest właśnie rabowana (`--looting`). Przerywane okręgi to strefy ryzyka grabieży, a przy przejściu „czeka na konwój N” (`--escort`),
 - huby (trójkąty): z `--demand` kolor to uproszczona faza (1 zielony … 5 bordowy) i zapas żywności, z `--unloading` liczba ciężarówek przy dokach,
 - ciężarówka-tracer (duża, z czarną obwódką): szara przerywana to trasa z 1. dnia miesiąca, granatowa to odcinek już przejechany, niebieska to aktualny plan D* Lite. Licznik objazdów to ten sam licznik co kolumna `replans`,
 - w ramce: ile ciężarówek czeka w kolejkach, jest w odprawie, na drogach (w tym zwolnionych ponad 2x i bez drogi), ile dowieziono, ile odcinków dróg jest zamkniętych oraz ostatnie zdarzenia (`FALA UNOSAT`, `ODGRUZOWANIE`, `BLOKADA`, `ZAMKNIĘCIE` przejścia). Losowe incydenty drogowe nie trafiają do logu, bo jest ich ok. 140 na dobę; widać je jako czarne odcinki i w liczniku zamkniętych dróg.
@@ -130,14 +133,38 @@ Ciężarówki jadą po liniach prostych między węzłami (tło rysuje pełną g
 | Model | Stan | Uwagi |
 |---|---|---|
 | Kolejka M/G/c/K | jest | wjazdy z danych (dzień z Excela, godzina losowana w 8–18), c stanowisk (Kerem Shalom 8, Rafah 6, pozostałe 4), czas odprawy Erlang-3 o średniej 45 min (Gisha 2020). K = największa liczba ciężarówek w systemie przejścia: Kerem Shalom 200, Rafah 250, pozostałe 100 (z długości kolejek, patrz „Źródła”). Przy pełnym systemie ciężarówka zawraca, wraca po 24 h, a po trzech odmowach jest odrzucona. W maju, marcu i listopadzie K nie jest osiągane (największa kolejka ok. 170 ciężarówek). Działa przy przeciążeniu: w scenariuszu E (2x ciężarówek) odrzuconych jest 577 z 8684, a średnia kolejka dowiezionych spada z ok. 23 h do ok. 10 h |
-| FSM | jest | wjazd → kolejka → odprawa → jazda ↔ bez drogi → rozładunek → dowiozła / zrezygnowała. Przy pełnym przejściu: zawrócona → wjazd albo odrzucona. Niedozwolone przejście zgłasza błąd |
+| FSM | jest | wjazd → kolejka → odprawa → jazda ↔ bez drogi → rozładunek → dowiozła / zrezygnowała. Przy pełnym przejściu: zawrócona → wjazd albo odrzucona. Z `--looting`: jazda → grabież → jazda, z `--escort`: odprawa → konwój → jazda. Niedozwolone przejście zgłasza błąd |
 | D* Lite | jest | pole kosztu do każdego hubu naprawiane przyrostowo po zmianie dróg. Heurystyka wyłączona, więc w praktyce to przyrostowy Dijkstra liczony od hubu wstecz |
 | Zniszczenia dróg | jest, założenia bez kalibracji | UNOSAT w oczkach 100 m z wagami klas, odgruzowanie po losowym czasie 60–180 dni. Opis i wrażliwość w „Zniszczenia i odgruzowanie” |
 | Rozładunek w hubie | jest (`--unloading`) | doki jako zasób SimPy, średnio 30 min |
 | Popyt i żywność | jest, uproszczone (`--demand`) | zapas, ludność z IPC, kalorie na osobę, faza kaloryczna 1–5 z progów 2100/1900/1700/1500 kcal. To nie jest klasyfikacja IPC, bo liczy tylko kalorie. Wody model nie uwzględnia, bo nie ma jej w danych. Opis w „Ludność i żywność” |
 | Zdarzenia losowe | jest (`--stochastic`) | częstości nieskalibrowane, dane ACLED nie są użyte |
+| Grabieże i konwoje | jest (`--looting`, `--escort`) | ryzyko na km w strefach przy Kerem Shalom i Kissufim, skalibrowane na 40% obrabowanych z Kerem Shalom (Reuters, X 2024). Opis w „Grabieże” |
 
 Możliwe rozszerzenia w przyszłości: Nagel-Schreckenberg (ruch przed bramką), model tłumu Helbinga, Utility AI, dane ACLED.
+
+## Grabieże
+
+Warstwa `--looting` (`src/looting.py`). W 2024 roku grabieże były jednym z głównych powodów, dla których pomoc nie docierała do ludzi. Według zestawienia, które widział Reuters, w październiku 2024 rozgrabiono 40% pomocy odebranej z Kerem Shalom, a w całej Strefie prawie jedną czwartą. 16 listopada 2024 z konwoju UNRWA ze 109 ciężarówek obrabowano 98, ok. 4 mil (6,4 km) od Kerem Shalom (źródła w „Źródła”).
+
+**Jak działa:**
+- Strefy ryzyka to koła wokół Kerem Shalom (promień 7 km, bo atak z listopada był 6,4 km od przejścia) i Kissufim (5 km, ZAŁOŻENIE: wiemy tylko, że gangi atakowały też tę trasę). Poza strefami ryzyko jest zerowe.
+- Każdy odcinek w strefie ma ryzyko `lambda × km`. Ciężarówka sumuje ryzyko przejechanych odcinków i zostaje obrabowana, gdy suma przekroczy jej próg wylosowany z góry z rozkładu Exp(1). To proces Poissona wzdłuż trasy: P(grabież) = 1 − exp(−suma ryzyka). Dzięki temu objazd przez strefę zwiększa ryzyko, a ten sam próg w każdym scenariuszu pozwala uczciwie porównywać scenariusze.
+- `lambda` jest jedno dla wszystkich stref i dobrane tak, żeby wśród ciężarówek jadących planową trasą z Kerem Shalom obrabowanych było p = 40% (średnia ważona udziałami hubów, bo trasy do różnych hubów mają w strefach różną długość). W październiku 2024 wychodzi 0,045 na km. Dla innych miesięcy nie mamy danych, więc domyślnie też 40% (ZAŁOŻENIE, zmiana przez `--loot-share`).
+- Obrabowana ciężarówka stoi 30–180 min, traci 50–100% ładunku (oba ZAŁOŻENIE) i jedzie dalej do hubu z resztą. Do zapasu hubu w warstwie popytu trafia tylko to, co zostało.
+- `--escort` (scenariusz F): po odprawie ciężarówki czekają, aż zbierze się konwój 10 ciężarówek albo minie 120 min, i jadą z ryzykiem razy 0,3. Wszystkie trzy liczby to ZAŁOŻENIE. Konwój ze 109 ciężarówek z listopada 2024 też obrabowano, więc skuteczność eskorty to parametr do analizy wrażliwości, a nie wynik z danych.
+- Losowania idą z osobnego generatora, więc bez `--looting` wyniki są identyczne jak wcześniej.
+
+**Wynik, październik 2024** (`--demand`, średnia z 5 ziaren, `--multi-seed 5`):
+
+| | bez grabieży | `--looting` | `--scenario F` (eskorta) |
+|---|---|---|---|
+| obrabowane ciężarówki (wszystkie przejścia) | 0 | 19,0% ± 1,0 | 6,9% ± 0,5 |
+| utracona żywność | 0 | 1979 t ± 153 | 748 t ± 44 |
+| pokrycie zapotrzebowania na żywność | 29,1% | 24,5% | 27,4% |
+| średni czas jazdy | 39 min | 58 min (z postojami przy grabieży) | 46 min, plus średnio ok. 1 h czekania na konwój |
+
+19% wszystkich ciężarówek to ok. 40% ciężarówek z Kerem Shalom (pozostałe wjeżdżały na północy, przez Gate 96 i Western Erez, poza strefami). Eskorta odzyskuje ok. 1200 t żywności miesięcznie kosztem godziny czekania na każdą ciężarówkę z Kerem Shalom.
 
 ## Zniszczenia i odgruzowanie
 
@@ -220,6 +247,7 @@ Wszystkie są w `src/config.py`, oznaczone słowem ZAŁOŻENIE. Najważniejsze:
 - ludność hubów: punkty IPC, podział grup IPC na gubernatorstwa i dwie liczby dla Rafah z raportów (opis i źródła w „Ludność i żywność”),
 - zjadanie żywności: 2100 kcal na osobę na dobę, 3,3 mln kcal w tonie, zapas startuje od zera, brak strat, żywność jest wspólna w grupie IPC i nie płynie między grupami,
 - doki rozładunkowe (4/3/3/2/2) i czas rozładunku 30 min,
+- grabieże: promienie stref (7 km Kerem Shalom, 5 km Kissufim), 40% obrabowanych także w miesiącach bez danych, utrata 50–100% ładunku, postój 30–180 min, konwój 10 ciężarówek lub 120 min i ryzyko w konwoju razy 0,3 (opis w „Grabieże”),
 - częstości zdarzeń losowych: incydenty 0,002 na krawędź na dobę, zamknięcia przejść 0,15 (Kerem Shalom) i 0,20 (Rafah) na dobę po 6 ± 2 h, awarie 3% na 100 km,
 - przypisanie przejść do stref północ / południe (`CROSSING_HUBS`): Western Erez wynika z Dispatching, Gate 96, JLOTS i Kissufim to założenie geograficzne,
 - przypisanie odbiorców z Dispatching do hubów po nazwie (`HUB_RULES`). Nazw bez miejscowości (np. „Miraj Stores”) nie zgadujemy.
@@ -267,6 +295,15 @@ Nie ma ich w Excelach. Użyliśmy ich do ustawienia czasu odprawy, liczby stanow
 | W czerwcu 2026 z Egiptu rozładowano tylko 52% zgłoszonych ciężarówek, bo część była zawracana. W listopadzie 2025 przez Nitzana zawrócono 48%. | uzasadnienie odrzucania ciężarówek | Logistics Cluster Palestine, protokoły spotkań: [2 lipca 2026](https://logcluster.org/sites/default/files/public/2026-07/logistics-clusterpalestinemeeting-minutes_260702.pdf), [listopad 2025](https://reliefweb.int/attachments/1ffe4842-e338-5420-b06d-5914d9178b84/Logistics%20Cluster_Palestine_Gaza_Meeting%20Minutes_251111.pdf) |
 
 Wartości, które **nie** pochodzą z żadnego źródła, tylko z naszego założenia: liczba stanowisk (8 i 6, na małych przejściach 4), 15 m na ciężarówkę, doba do ponownej próby i trzy próby.
+
+### Źródła z internetu (grabieże)
+
+Użyte w `LOOT_ZONES` i `LOOT_SHARE_BY_MONTH` w `src/config.py`.
+
+| Co z niego wzięliśmy | Gdzie użyte | Źródło |
+|---|---|---|
+| W październiku 2024 rozgrabiono 40% pomocy odebranej z Kerem Shalom (zestawienie incydentów widziane przez Reuters). W całej Strefie utracono pomoc za 9,5 mln USD, prawie jedną czwartą pomocy z tego miesiąca. Konwój z 16.11.2024 zaatakowano ok. 4 mil od przejścia. Gangi działają na terenach pod kontrolą izraelską i atakowały też trasę z Kissufim. | `LOOT_SHARE_BY_MONTH = {"2024-10": 0.40}`, promień strefy Kerem Shalom 7 km, strefa Kissufim | Reuters, [*Looting cripples food supply in Gaza despite Israeli pledge to tackle gangs, sources say* (24.12.2024)](https://www.arabnews.com/node/2584192/middle-east) |
+| 16.11.2024 konwój UNRWA ze 109 ciężarówek z Kerem Shalom stracił 97–98 ciężarówek. Kierowców zmuszano do rozładunku. | uzasadnienie utraty dużej części ładunku i tego, że konwój nie chroni całkowicie | Al Jazeera, [*Large food convoy violently looted in Gaza, UNRWA says* (18.11.2024)](https://www.aljazeera.com/news/2024/11/18/large-food-convoy-violently-looted-in-gaza-unrwa-says); [Wikipedia: Kerem Shalom aid convoy looting](https://en.wikipedia.org/wiki/Kerem_Shalom_aid_convoy_looting) |
 
 ### Źródła z internetu (ludność hubów)
 

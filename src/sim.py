@@ -12,6 +12,8 @@ Opcje Milestone 2 (domyślnie wyłączone, wtedy wynik jest taki sam jak w M1):
   closed_crossings  zbiór nazw zamkniętych przejść (stochastic.generate_crossing_closures): ciężarówka czeka z wjazdem,
   breakdowns     losowa awaria pojazdu przed jazdą (stochastic.sample_breakdown),
   edge_usage     słownik {(u, v): liczba przejazdów}, uzupełniany w trakcie (do mapy zatorów).
+  loot_hazard    {(u, v): ryzyko grabieży odcinka} z looting.build_hazard: ciężarówka może zostać obrabowana w drodze (--looting),
+  convoys        True: po odprawie ciężarówki czekają na zebranie konwoju z eskortą (looting.ConvoyGate, --escort),
   recorder       obiekt nagrywający przebieg do animacji (visualize.Recorder): stany FSM, odcinki jazdy, plany tras,
                  zmiany dróg, zamknięcia przejść i zapasy hubów. Nic nie losuje, więc nie zmienia wyniku.
 Losowania M2 idą z osobnego generatora (seed, 11), więc nie zmieniają losowań M1 (przyjazdy, odprawa, hub).
@@ -22,6 +24,7 @@ import simpy
 
 import config
 import demand
+import looting
 import stochastic
 from fsm import S, TruckFSM
 
@@ -51,7 +54,7 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
                    damage_model=None, month=None, seed=None,
                    trace_every=0, trace_days=None, trace_lines=None,
                    unload_docks=None, demand_model=None, closed_crossings=None, breakdowns=False,
-                   edge_usage=None, recorder=None):
+                   edge_usage=None, recorder=None, loot_hazard=None, convoys=False):
     """Zwraca tabelę z logiem każdej ciężarówki.
 
     events: lista events.Event (zmiany dróg w czasie). Linie zdarzeń trafiają do trace_lines zawsze,
@@ -87,6 +90,12 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
         if {"quantity", "unit"} <= set(t.columns) else config.TRUCK_PAYLOAD_MT
     if "category" not in t.columns:
         t["category"] = None
+    # grabieże: osobny generator ([seed, 13]), losowany tylko z --looting, więc bez flagi nic się nie zmienia
+    if loot_hazard is not None:
+        t["loot_e"], t["loot_frac"], t["loot_delay"] = looting.draws(n, seed)
+    else:
+        t["loot_e"], t["loot_frac"], t["loot_delay"] = np.inf, 0.0, 0.0
+    loot_factor = config.ESCORT_RISK_FACTOR if convoys else 1.0
 
     traced = set()
     if trace_every:
@@ -101,6 +110,7 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
              for c in t["crossing"].unique()}
     docks = {h: simpy.Resource(env, capacity=unload_docks.get(h, config.DEFAULT_HUB_DOCKS)) for h in hub_nodes} \
         if unload_docks else None
+    convoy_gate = looting.ConvoyGate(env) if convoys else None
     state = {"in_transit": 0, "delivered": {h: 0 for h in hub_shares.columns}, "stuck": 0, "remaining": n}
     capacity = {c: config.CAPACITY_K.get(c, config.DEFAULT_CAPACITY_K) for c in lanes} if config.CAPACITY_K is not None else {}
     log = []
@@ -171,7 +181,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
                     "cleared_min": np.nan, "done_min": env.now,
                     "category": row.category, "cargo_mt": row.cargo_mt,
                     "unload_wait_min": 0.0, "unload_min": 0.0, "breakdown_delay_min": 0.0,
-                    "rejections": rejections,
+                    "rejections": rejections, "convoy_wait_min": 0.0,
+                    "looted": False, "looted_mt": 0.0, "loot_delay_min": 0.0,
                 })
                 state["remaining"] -= 1
                 return
@@ -190,6 +201,13 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
             say(row.truck_id, f"{row.crossing}: początek odprawy po {queue:.0f} min w kolejce")
             yield env.timeout(row.service_min)
 
+        convoy_wait = 0.0
+        if convoy_gate is not None:   # --escort: czeka na zebranie konwoju
+            fsm.go(S.CONVOY, env.now)
+            t_c = env.now
+            yield convoy_gate.join(row.crossing)
+            convoy_wait = env.now - t_c
+            say(row.truck_id, f"{row.crossing}: konwój z eskortą rusza po {convoy_wait:.0f} min czekania")
         fsm.go(S.DRIVE, env.now)
         node, goal = crossing_nodes[row.crossing], hub_nodes[row.hub]
         plan = router.plan(row.hub, node)
@@ -240,6 +258,7 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
             say(row.truck_id, f"TRASA INNA NIŻ 1. DNIA MIESIĄCA: {_km(plan, node):.1f} km, "
                               f"było {_km(base, node):.1f} km | powód: {why}")
         delivered = True
+        hazard, looted, looted_mt, loot_delay = 0.0, False, 0.0, 0.0
         limit_min = config.STUCK_GIVE_UP_H * 60
         while node != goal:
             if seen != router.version:   # zmieniły się drogi: weź trasę z aktualnego pola
@@ -288,6 +307,17 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
             yield env.timeout(dt)
             if edge_usage is not None:
                 edge_usage[(node, nxt)] = edge_usage.get((node, nxt), 0) + 1
+            if loot_hazard is not None and not looted:
+                hazard += loot_hazard.get((node, nxt), 0.0) * loot_factor
+                if hazard >= row.loot_e:   # przekroczony próg: grabież na tym odcinku
+                    looted = True
+                    looted_mt = row.cargo_mt * row.loot_frac
+                    loot_delay = row.loot_delay
+                    fsm.go(S.LOOTED, env.now)
+                    say(row.truck_id, f"GRABIEŻ w węźle {nxt}: utracone {looted_mt:.1f} z {row.cargo_mt:.1f} t, "
+                                      f"postój {loot_delay:.0f} min")
+                    yield env.timeout(loot_delay)
+                    fsm.go(S.DRIVE, env.now)
             node = nxt
             driven_km += dkm
             step += 1
@@ -312,7 +342,7 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
             fsm.go(S.DONE, env.now)
             state["delivered"][row.hub] += 1
             if demand_model is not None:
-                demand_model.deliver(row.hub, env.now, row.category, row.cargo_mt)
+                demand_model.deliver(row.hub, env.now, row.category, row.cargo_mt - looted_mt)
             say(row.truck_id, f"{row.hub}: dowiozła | w drodze {state['in_transit']}, "
                               f"dowiezione do tego hubu {state['delivered'][row.hub]}, "
                               f"łącznie od wjazdu {env.now - row.arrival_min:.0f} min"
@@ -327,7 +357,8 @@ def run_simulation(trucks, G, router, crossing_nodes, hub_nodes, hub_shares, eve
             "cleared_min": row.arrival_min + queue + row.service_min, "done_min": env.now,
             "category": row.category, "cargo_mt": row.cargo_mt,
             "unload_wait_min": unload_wait, "unload_min": row.unload_min if docks else 0.0,
-            "breakdown_delay_min": breakdown_delay, "rejections": rejections,
+            "breakdown_delay_min": breakdown_delay, "rejections": rejections, "convoy_wait_min": convoy_wait,
+            "looted": looted, "looted_mt": looted_mt, "loot_delay_min": loot_delay,
         })
         state["remaining"] -= 1
 

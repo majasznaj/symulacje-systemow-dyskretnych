@@ -18,6 +18,7 @@ Co widać:
   * drogi pokolorowane wg zniszczeń (szary = brak, żółty -> ciemnoczerwony = coraz gorzej), czarne = zablokowane,
   * przejścia (kwadraty): wielkość = kolejka, podpis "kolejka / odprawa zajęte/stanowiska"; czerwony krzyżyk = zamknięte,
   * ciężarówki w drodze: zielona = jedzie swobodnie, czerwona = mocno zwolniona (zniszczenia), fioletowa = stoi bez drogi,
+    czarna = właśnie rabowana (--looting); przerywane okręgi to strefy ryzyka grabieży,
   * huby (trójkąty): z --demand kolor = uproszczona faza (1 zielony ... 5 bordowy) i zapas żywności,
   * ciężarówka-tracer (duża, z czarną obwódką): szara przerywana = trasa z 1. dnia miesiąca, granatowa = przejechane,
     niebieska = aktualny plan D* Lite. Licznik objazdów to ten sam licznik co kolumna replans w truck_log.csv.
@@ -40,8 +41,7 @@ import run
 from fsm import S
 
 DMG_MAX = 12.0                     # powyżej tego kolor drogi się nie zmienia
-WAIT = {S.ARRIVAL, S.QUEUE, S.SERVICE, S.RETURNED}
-ROAD = {S.DRIVE, S.STUCK}
+ROAD = {S.DRIVE, S.STUCK, S.LOOTED}
 PHASE_COL = {1: "#2e9e44", 2: "#c8d63a", 3: "#f5a623", 4: "#e2541b", 5: "#7a0c0c"}
 
 
@@ -196,9 +196,17 @@ class Player:
                                             bbox=dict(fc="white", alpha=0.8, ec="none", pad=1))
                         for h, n in self.rec.hub_nodes.items()}
 
+        if self.a.looting:
+            for name, z in config.LOOT_ZONES.items():
+                n = self.rec.crossing_nodes.get(z["crossing"])
+                if n is not None:
+                    self.ax.add_patch(plt.Circle(self._xy(n), z["radius_km"] * 1000, fill=False, ls="--", lw=1.2,
+                                                 ec="black", zorder=4))
+            self.ax.plot([], [], ls="--", color="black", lw=1.2, label="strefa ryzyka grabieży")
         self.ax.legend(loc="lower right", bbox_to_anchor=(1.0, 0.03), fontsize=7.5)
         flags = [f for f, on in (("rozładunek", self.a.unloading), ("popyt", self.a.demand),
-                                 ("zdarzenia losowe", self.a.stochastic)) if on]
+                                 ("zdarzenia losowe", self.a.stochastic), ("grabieże", self.a.looting),
+                                 ("konwoje z eskortą", self.a.escort)) if on]
         sub = f"scenariusz {self.a.scenario}" if self.a.scenario else "model bazowy"
         if flags:
             sub += " + " + ", ".join(flags)
@@ -264,16 +272,18 @@ class Player:
     def _truck_color(state, slow):
         if state == S.STUCK:
             return "#7b2d8b"
+        if state == S.LOOTED:
+            return "black"
         return plt.get_cmap("RdYlGn_r")(min(max((slow - 1) / 4, 0), 1))
 
     def update(self, frame):
         t = self.t0 + frame * self.a.step
         self._events_until(t)
 
-        queue, service, returned = {}, {}, {}
+        queue, service, returned, convoy = {}, {}, {}, {}
         unload = {}
         pts, cols = [], []
-        n_road = n_stuck = n_slow = delivered = gave_up = 0
+        n_road = n_stuck = n_slow = delivered = gave_up = n_looting = 0
         tr_state = None
         for it in self.items:
             if it["times"][0] > t:
@@ -292,12 +302,15 @@ class Player:
                 service[c] = service.get(c, 0) + 1
             elif st == S.RETURNED:
                 returned[c] = returned.get(c, 0) + 1
+            elif st == S.CONVOY:
+                convoy[c] = convoy.get(c, 0) + 1
             elif st == S.UNLOAD:
                 unload[it["hub"]] = unload.get(it["hub"], 0) + 1
             elif st in ROAD:
                 xy, slow, _ = self._pos(it, t)
                 n_road += 1
                 n_stuck += st == S.STUCK
+                n_looting += st == S.LOOTED
                 n_slow += slow > 2
                 pts.append(xy)
                 cols.append(self._truck_color(st, slow))
@@ -312,6 +325,8 @@ class Player:
             txt = f"{c}\nkolejka {q} | odprawa {service.get(c, 0)}/{self.rec.lanes.get(c, '?')}"
             if returned.get(c):
                 txt += f"\nzawrócone {returned[c]}"
+            if convoy.get(c):
+                txt += f"\nczeka na konwój {convoy[c]}"
             self.cross_txt[c].set_text(txt)
         self.cross_sc.set_sizes(sizes)
         cl = [self._xy(n) for c, n in self.cross.items() if c in self.closed]
@@ -381,10 +396,13 @@ class Player:
         self.title.set_text(f"Symulacja {when:%d.%m.%Y %H:%M}")
         n_blocked = sum(1 for c in self.colors if c == "black")
         n_q = sum(queue.values())
+        looted = sum(1 for it in self.items if S.LOOTED in it["states"]
+                     and it["times"][it["states"].index(S.LOOTED)] <= t)
+        loot_line = f"\nobrabowane od 1. dnia: {looted}   rabowane teraz: {n_looting}" if self.a.looting else ""
         self.info.set_text(f"w kolejkach: {n_q:4d}   w odprawie: {sum(service.values()):3d}\n"
                            f"na drogach: {n_road:4d}   zwolnione >2x: {n_slow:3d}   bez drogi: {n_stuck}\n"
                            f"dowiezione od 1. dnia: {delivered}   nie dowiezione: {gave_up}\n"
-                           f"zamknięte odcinki dróg: {n_blocked}"
+                           f"zamknięte odcinki dróg: {n_blocked}" + loot_line
                            + tr_line + ("\n" + "\n".join(self.log_lines) if self.log_lines else ""))
         return []
 
@@ -411,7 +429,7 @@ def main():
     g.add_argument("--step", type=float, default=15, help="minuty symulacji na klatkę")
     g.add_argument("--fps", type=int, default=12)
     g.add_argument("--tracer", type=int, default=None,
-                   help="id ciężarówki do śledzenia (domyślnie ta z największą liczbą objazdów w oknie)")
+                   help="id ciężarówki do śledzenia (domyślnie wybór automatyczny: ciężarówka w drodze, najpierw z objazdem)")
     g.add_argument("--out", default=None)
     a = p.parse_args()
     run.apply_flags(a)

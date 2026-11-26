@@ -18,6 +18,12 @@ Milestone 2 (domyślnie wyłączone, bez flag wynik jest taki sam jak w M1):
   --m2            skrót: --unloading --demand --stochastic --analytics
   --scenario A-E  A bazowy, B odprawa o połowę krótsza, C blokada drogi, D podwójna liczba doków, E dwa razy więcej ciężarówek
   --multi-seed N  N przebiegów z kolejnymi ziarnami i tabela wyników (średnia, odchylenie)
+
+Grabieże (domyślnie wyłączone):
+  --looting       grabieże ładunku w strefach ryzyka przy Kerem Shalom i Kissufim (looting.py)
+  --loot-share P  udział obrabowanych ciężarówek na planowej trasie z Kerem Shalom (domyślnie z config, X 2024: 0.4)
+  --escort        konwoje z eskortą: czekanie na zebranie konwoju, mniejsze ryzyko (włącza --looting)
+  --scenario F    to samo co --looting --escort; porównuje się z przebiegiem --looting bez eskorty
 """
 import argparse
 
@@ -28,6 +34,7 @@ import config
 import damage
 import data
 import events as ev
+import looting
 import network
 import router as router_mod
 import sim
@@ -39,6 +46,7 @@ SCENARIOS = {
     "C": "blokada najruchliwszej drogi",
     "D": "podwójna liczba doków rozładunkowych (decentralizacja magazynów)",
     "E": "dwa razy więcej ciężarówek przy tej samej przepustowości granicy",
+    "F": "konwoje z eskortą przy włączonych grabieżach (porównanie z --looting)",
 }
 
 
@@ -72,6 +80,8 @@ def apply_scenario(a):
         a.unloading = True
     elif a.scenario == "E":
         double_trucks = True
+    elif a.scenario == "F":
+        a.looting = a.escort = True
     return double_trucks
 
 
@@ -145,6 +155,7 @@ def run_once(a, seed, double_trucks=False, quiet=False, recorder=None):
     import demand as demand_mod
     demand_model = demand_mod.DemandModel(data.hub_population_daily(a.month)) if a.demand else None
     edge_usage = {} if a.analytics else None
+    loot_hazard = looting.build_hazard(G, routes, shares, a.month, quiet) if a.looting else None
 
     # --- symulacja ---
     trace = []
@@ -154,7 +165,8 @@ def run_once(a, seed, double_trucks=False, quiet=False, recorder=None):
         trace_days=sim.parse_days(a.log_days), trace_lines=trace,
         unload_docks=config.HUB_UNLOAD_DOCKS if a.unloading else None,
         demand_model=demand_model, closed_crossings=closed if a.stochastic else None,
-        breakdowns=a.stochastic, edge_usage=edge_usage, recorder=recorder)
+        breakdowns=a.stochastic, edge_usage=edge_usage, recorder=recorder,
+        loot_hazard=loot_hazard, convoys=a.escort)
     return log, edge_usage, demand_model, routes, G, events, trace
 
 
@@ -185,6 +197,10 @@ def make_parser():
     ap.add_argument("--m2", action="store_true", help="skrót: --unloading --demand --stochastic --analytics")
     ap.add_argument("--scenario", default=None, choices=sorted(SCENARIOS), help="; ".join(f"{k}: {v}" for k, v in SCENARIOS.items()).replace("%", "%%"))
     ap.add_argument("--multi-seed", type=int, default=0, help="N przebiegów z ziarnami seed, seed+1, ... i tabela wyników")
+    ap.add_argument("--looting", action="store_true", help="grabieże ładunku w strefach ryzyka (looting.py)")
+    ap.add_argument("--loot-share", type=float, default=None,
+                    help="udział obrabowanych ciężarówek na planowej trasie z Kerem Shalom, np. 0.4")
+    ap.add_argument("--escort", action="store_true", help="konwoje z eskortą (włącza --looting)")
     return ap
 
 
@@ -192,6 +208,11 @@ def apply_flags(a):
     """Flagi, które zmieniają config (wspólne dla run.py i visualize.py)."""
     if a.m2:
         a.unloading = a.demand = a.stochastic = a.analytics = True
+    if a.escort:
+        a.looting = True
+    if a.loot_share is not None:
+        config.LOOT_SHARE_BY_MONTH = {}
+        config.LOOT_SHARE_DEFAULT = a.loot_share
     if a.no_capacity:
         config.CAPACITY_K = None
     if a.no_debris:
@@ -257,6 +278,8 @@ def main():
           f"zawróconych co najmniej raz: {(log['rejections'] > 0).sum()})")
     if a.stochastic:
         print(f"Awarie pojazdów: {(log['breakdown_delay_min'] > 0).sum()}")
+    if a.looting:
+        print_looting(log, a.escort)
     if demand_model is not None:
         summary = demand_model.summary()
         summary.to_csv(outdir / "demand_summary.csv", index=False)
@@ -271,6 +294,23 @@ def main():
         analytics.Reporter(outdir, a.month).run(truck_log=log, demand_model=demand_model,
                                                 hub_edge_usage=edge_usage, G=G)
     print(f"\nGotowe. Wyniki w {outdir}/ (truck_log.csv, summary_*.csv)")
+
+
+def print_looting(log, escort=False):
+    """Grabieże: ile ciężarówek i ton, z podziałem na przejścia (oraz czekanie na konwój przy eskorcie)."""
+    food = log["category"] == "Food Items"
+    by = log.groupby("crossing").agg(trucks=("truck_id", "size"), looted=("looted", "sum"),
+                                     looted_mt=("looted_mt", "sum"), cargo_mt=("cargo_mt", "sum"))
+    by["looted_pct"] = (100 * by["looted"] / by["trucks"]).round(1)
+    by = by[by["looted"] > 0]
+    print(f"\nGrabieże: {int(log['looted'].sum())} z {len(log)} ciężarówek ({100 * log['looted'].mean():.1f}%), "
+          f"utracone {log['looted_mt'].sum():.0f} t ładunku, w tym {log.loc[food, 'looted_mt'].sum():.0f} t żywności "
+          f"({100 * log.loc[food, 'looted_mt'].sum() / max(log.loc[food, 'cargo_mt'].sum(), 1e-9):.1f}% żywności)")
+    if len(by):
+        print(by.round(1).to_string())
+    if escort:
+        w = log.loc[log["final_state"] != "odrzucona", "convoy_wait_min"]
+        print(f"Konwoje z eskortą: średnie czekanie na konwój {w.mean():.0f} min (mediana {w.median():.0f}, max {w.max():.0f})")
 
 
 def multi_seed(a, double_trucks, outdir):
@@ -288,6 +328,9 @@ def multi_seed(a, double_trucks, outdir):
             "travel_mean_min": round(log.loc[log["delivered"], "travel_min"].mean(), 1),
             "stuck_trucks": int((log["stuck_min"] > 0).sum()),
         }
+        if a.looting:
+            row["looted_pct"] = round(100 * log["looted"].mean(), 1)
+            row["looted_food_mt"] = round(log.loc[log["category"] == "Food Items", "looted_mt"].sum(), 1)
         if (log["unload_min"] > 0).any():
             row["unload_wait_mean_min"] = round(log.loc[log["delivered"], "unload_wait_min"].mean(), 1)
         if dm is not None:
