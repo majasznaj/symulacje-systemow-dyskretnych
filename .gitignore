@@ -17,3 +17,7 @@ data/processed/hub_shares_*.method
 
 # Wyniki symulacji (generowane przez --month/--diagnose)
 output/.DS_Store
+
+
+# Generated outputs
+output/

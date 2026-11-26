@@ -2,6 +2,7 @@
 
 Symulacja dostaw pomocy humanitarnej do Strefy Gazy: kolejka na przejściach granicznych, przejazd po zniszczonych drogach do hubów, rozładunek i pokrycie zapotrzebowania na żywność.
 Model odtwarza jeden miesiąc z danych ONZ. Warstwy dodatkowe (rozładunek, żywność, zdarzenia losowe, analityka) włącza się flagami. Bez flag działa sama kolejka i dojazd.
+Osobny skrypt `src/visualize.py` rysuje animację grafu dróg: zniszczenia, blokadę, zmianę trasy i zwalnianie ciężarówek (patrz „Animacja”).
 
 ## Co ta baza robi
 
@@ -32,7 +33,7 @@ Różnice mieszczą się w szumie próbkowania. To sprawdza, czy losowanie hubó
 
 ## Szybki start
 
-Pliki *demo.ipynb* (przegląd krok po kroku z wykresami) i *colab_run_m2.ipynb* (gotowe komórki do Colaba).
+Pliki *demo.ipynb* (przegląd krok po kroku z wykresami), *colab_run_m2.ipynb* (gotowe komórki do Colaba) i *wizualizacja.ipynb* (animacja ciężarówek na grafie, patrz „Animacja”).
 
 | Polecenie | Co robi |
 |---|---|
@@ -51,6 +52,7 @@ Pliki *demo.ipynb* (przegląd krok po kroku z wykresami) i *colab_run_m2.ipynb* 
 | `--scenario B` | scenariusz: A bazowy, B odprawa 2x szybsza, C blokada najruchliwszej drogi, D 2x więcej doków, E 2x więcej ciężarówek |
 | `--multi-seed 5` | pięć przebiegów (seed, seed+1, ...) i tabela ze średnią i odchyleniem |
 | `--build-graph` | ponowne pobranie grafu z Overpass (graf jest w repo) |
+| `python src/visualize.py` | animacja grafu dróg, osobny skrypt z własnymi flagami (sekcja „Animacja”) |
 
 Wyniki trafiają do `output/<miesiąc>/`:
 
@@ -64,8 +66,43 @@ Wyniki trafiają do `output/<miesiąc>/`:
 | `kpi_summary.csv`, `bottleneck_*.csv`, `kpi_*.png` | z `--analytics`: wskaźniki, wąskie gardła, wykresy |
 | `multiseed_kpi.csv`, `multiseed_summary.csv` | z `--multi-seed` |
 | `scenario_<A-E>/` | z `--scenario`: te same pliki dla danego scenariusza |
+| `animacja.mp4` (albo `.gif`) | z `python src/visualize.py`: animacja ciężarówek na grafie dróg |
 
 Ciężarówka odrzucona przez K ma `final_state = odrzucona`, `delivered = False` i puste czasy kolejki i dojazdu.
+
+## Animacja
+
+`src/visualize.py` (notebook *wizualizacja.ipynb*) pokazuje, jak ciężarówki jadą po grafie i jak router reaguje na zmiany dróg. Używa tego samego grafu, modelu zniszczeń (`damage.py`), zdarzeń (`events.py`) i routera D* Lite (`router.py`) co symulacja, ale sama pętla jest osobna i uproszczona.
+
+```
+python src/visualize.py --month 2024-03
+python src/visualize.py --month 2024-03 --crossing "Kerem Shalom" --hub Hub_Gaza_City --days 10 --blockade-day 4
+python src/visualize.py --month 2024-03 --out output/anim.gif
+```
+
+W Colabie: `!python src/visualize.py --month 2024-03 --days 6`, a potem `from IPython.display import Video; Video('output/2024-03/animacja.mp4', embed=True)`. Bez `ffmpeg` skrypt sam zapisuje GIF zamiast MP4 (wtedy pokazujesz go przez `Image('...gif')`).
+
+| Flaga | Co robi |
+|---|---|
+| `--month 2024-03` | miesiąc, z którego bierzemy stan zniszczeń i fale UNOSAT (domyślnie `config.MONTH`) |
+| `--crossing "Kerem Shalom"` | przejście, z którego wyjeżdżają wszystkie ciężarówki (domyślnie Kerem Shalom) |
+| `--hub Hub_Gaza_City` | hub docelowy ciężarówki-tracera (domyślnie pierwszy z `config.HUBS`, czyli `Hub_Rafah`). Pozostałe ciężarówki jadą do losowych hubów |
+| `--days 8` | ile dób symulacji w animacji |
+| `--step 30` | minuty symulacji na klatkę (mniej = płynniej, ale więcej klatek) |
+| `--spawn-every 40` | co ile minut z przejścia wyjeżdża nowa ciężarówka |
+| `--fps 15` | klatki na sekundę w pliku |
+| `--blockade-day 4`, `--blockade-hours 72` | zamyka odcinek drogi z trasy tracera od podanej doby na podaną liczbę godzin |
+| `--seed 1` | ziarno losowania hubów |
+| `--out ścieżka` | plik wynikowy (domyślnie `output/<miesiąc>/animacja.mp4`) |
+
+**Co widać na animacji:**
+- drogi pokolorowane według zniszczeń: szary to brak, od żółtego do ciemnoczerwonego rosnące zniszczenia (kolor nasyca się przy 12 ważonych punktach w oczku), czarny to droga zablokowana,
+- ciężarówki jako kropki: zielona jedzie z pełną prędkością, czerwona jest mocno zwolniona, fioletowa stoi bez drogi,
+- ciężarówka-tracer (duża, z czarną obwódką): szara przerywana linia to jej trasa na nieuszkodzonej sieci, niebieska to aktualna trasa z routera, która zmienia się po nowych zniszczeniach i blokadzie,
+- w ramce na mapie: liczba ciężarówek na drodze i dowiezionych, ile jest zwolnionych ponad 2x i bez drogi, liczba zmian trasy tracera oraz pięć ostatnich zdarzeń (`FALA UNOSAT`, `ODGRUZOWANIE`, `BLOKADA`),
+- fale UNOSAT i odgruzowanie wchodzą w dniach zdjęć, tak samo jak w symulacji.
+
+**Czego animacja nie jest.** To wizualizacja routingu i zniszczeń, nie zastępuje `sim.py`. Nie ma w niej kolejek na przejściach, pojemności K, rozładunku, popytu ani zdarzeń losowych. Ciężarówki jadą po liniach prostych między węzłami (tło rysuje pełną geometrię krawędzi), a czas przejazdu krawędzi jest ten sam co w routerze. Liczby z animacji (np. „dowiezione”) nie porównuje się z wynikami symulacji.
 
 ## Gdzie co jest
 
@@ -84,6 +121,7 @@ Ciężarówka odrzucona przez K ma `final_state = odrzucona`, `delivered = False
 | `src/analytics.py` | wskaźniki, wąskie gardła, wykresy |
 | `src/run.py` | uruchamianie, scenariusze, wiele seedów, tabele |
 | `src/diagnose.py` | diagnostyka grafu, tras i zniszczeń |
+| `src/visualize.py` | animacja grafu dróg: zniszczenia UNOSAT, blokada, zmiana trasy, zwalnianie ciężarówek |
 | `data/raw/` | Excele ONZ (Received, Dispatching) i archiwum UNOSAT |
 | `data/processed/` | graf `gaza_drive.graphml`, ciężarówki (`trucks_*.csv`), udziały hubów (`hub_shares_*.csv`, plik `.method` unieważnia cache po zmianie reguły), mapowanie odbiorców na huby (`hub_mapping_*.csv`) |
 
